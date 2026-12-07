@@ -374,9 +374,9 @@ function buildPruneTables() {
 // ---------------------------------------------------------------------------
 const P2 = [0, 1, 2, 9, 10, 11, 4, 13, 7, 16];
 const P2_FACE = P2.map((m) => (m / 3) | 0);
-const MAX_P1 = 12;   // no phase-1 leg longer than 12 is ever needed
+const MAX_P1 = 14;   // phase-1 legs beyond 12 can still win: a longer leg may leave a much shorter phase-2 leg
 const MAX_P2 = 18;   // no phase-2 leg longer than 18 is ever needed
-const TOTAL_BUDGET = 6000000; // nodes per cube, shared by all passes
+const TOTAL_BUDGET = 9000000; // nodes per cube, shared by all passes
 const P2_BUDGET = 500000;      // nodes per single phase-2 attempt (one G1 state)
 
 let nodes = 0;
