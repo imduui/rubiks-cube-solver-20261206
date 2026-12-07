@@ -284,23 +284,58 @@ function buildMoveTables() {
   }
 }
 
-// Breadth-first pruning table over a pair of coordinates.
+// Breadth-first pruning table over a pair of coordinates. The frontier is kept
+// as one bitset per value of the first coordinate, so all reads and writes for
+// one (move, first-coordinate) step land in a single short row of the table
+// instead of scattered across it; that is what makes this fast.
 function bfs2(sizeA, sizeB, moveA, moveB, nMoves) {
   const size = sizeA * sizeB;
   const prune = new Uint8Array(size).fill(255);
-  const q = new Int32Array(size);
+  // Transposed move tables, so the inner loop walks them in order.
+  const moveAT = new Uint16Array(nMoves * sizeA);
+  const moveBT = new Uint16Array(nMoves * sizeB);
+  for (let a = 0; a < sizeA; a++) for (let m = 0; m < nMoves; m++) moveAT[m * sizeA + a] = moveA[a * nMoves + m];
+  for (let b = 0; b < sizeB; b++) for (let m = 0; m < nMoves; m++) moveBT[m * sizeB + b] = moveB[b * nMoves + m];
+  const W = Math.ceil(sizeB / 32);
+  let front = new Uint32Array(sizeA * W);
+  let nxt = new Uint32Array(sizeA * W);
+  const nextFlag = new Uint8Array(sizeA);
   prune[0] = 0;
-  q[0] = 0;
-  let head = 0, tail = 1;
-  while (head < tail) {
-    const idx = q[head++];
-    const d = prune[idx] + 1;
-    const a = (idx / sizeB) | 0, b = idx % sizeB;
-    const baseA = a * nMoves, baseB = b * nMoves;
+  front[0] = 1;
+  let active = [0];
+  let depth = 0;
+  while (active.length > 0) {
+    depth++;
+    nxt.fill(0);
+    nextFlag.fill(0);
     for (let m = 0; m < nMoves; m++) {
-      const idx2 = moveA[baseA + m] * sizeB + moveB[baseB + m];
-      if (prune[idx2] === 255) { prune[idx2] = d; q[tail++] = idx2; }
+      const baseAT = m * sizeA, baseBT = m * sizeB;
+      for (let ai = 0; ai < active.length; ai++) {
+        const a = active[ai];
+        const a2 = moveAT[baseAT + a];
+        const rowBase = a * W, rowBase2 = a2 * W, pruneRow = a2 * sizeB;
+        for (let w = 0; w < W; w++) {
+          let word = front[rowBase + w];
+          while (word !== 0) {
+            const lsb = word & -word;
+            const bit = 31 - Math.clz32(lsb);
+            const b = w * 32 + bit;
+            word ^= lsb;
+            if (b >= sizeB) continue;
+            const b2 = moveBT[baseBT + b];
+            const idx2 = pruneRow + b2;
+            if (prune[idx2] === 255) {
+              prune[idx2] = depth;
+              nxt[rowBase2 + (b2 >> 5)] |= (1 << (b2 & 31));
+              nextFlag[a2] = 1;
+            }
+          }
+        }
+      }
     }
+    active = [];
+    for (let a = 0; a < sizeA; a++) if (nextFlag[a]) active.push(a);
+    const tmp = front; front = nxt; nxt = tmp;
   }
   // Unreachable entries (none expected) stay admissible as 0.
   for (let i = 0; i < size; i++) if (prune[i] === 255) prune[i] = 0;
@@ -329,6 +364,7 @@ function buildPruneTables() {
   TWIST_FLIP_PRUNE = bfs2(2187, 2048, TWIST_MOVE, FLIP_MOVE, 18);
   SLICE_PRUNE = bfs1(11880, SLICE_MOVE, 18);
   SLICE_TWIST_PRUNE = bfs2(11880, 2187, SLICE_MOVE, TWIST_MOVE, 18);
+  SLICE_FLIP_PRUNE = bfs2(11880, 2048, SLICE_MOVE, FLIP_MOVE, 18);
   SLICE_CORNER_PRUNE = bfs2(24, 40320, SLICE2_MOVE, CPERM_MOVE, 10);
   SLICE_EDGE_PRUNE = bfs2(24, 40320, SLICE2_MOVE, EPERM_MOVE, 10);
 }
@@ -341,7 +377,7 @@ const P2_FACE = P2.map((m) => (m / 3) | 0);
 const MAX_P1 = 12;   // no phase-1 leg longer than 12 is ever needed
 const MAX_P2 = 18;   // no phase-2 leg longer than 18 is ever needed
 const TOTAL_BUDGET = 6000000; // nodes per cube, shared by all passes
-const P2_BUDGET = 60000;      // nodes per single phase-2 attempt (one G1 state)
+const P2_BUDGET = 500000;      // nodes per single phase-2 attempt (one G1 state)
 
 let nodes = 0;
 let nodes1 = 0;
@@ -404,8 +440,10 @@ function dfs1(depth, maxDepth, lastFace, tw, fl, sl, init) {
   const ptf = TWIST_FLIP_PRUNE[tw * 2048 + fl];
   const ps = SLICE_PRUNE[sl];
   const pst = SLICE_TWIST_PRUNE[sl * 2187 + tw];
+  const psf = SLICE_FLIP_PRUNE[sl * 2048 + fl];
   let p = ptf > ps ? ptf : ps;
   if (pst > p) p = pst;
+  if (psf > p) p = psf;
   if (p > maxDepth - depth) return 0;
   if (p === 0) {
     g1count++;
